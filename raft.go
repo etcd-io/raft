@@ -957,17 +957,52 @@ func (r *raft) becomeLeader() {
 	// could be expensive.
 	r.pendingConfIndex = r.raftLog.lastIndex()
 
+	// Count the unapplied tail inherited from previous terms against the
+	// uncommitted log quota. Otherwise the uncommitted log can grow without
+	// bound while leadership changes before the tail commits.
+	r.uncommittedSize = r.unappliedPayloadSize()
+
 	traceBecomeLeader(r)
 	emptyEnt := &pb.Entry{Data: nil}
 	if !r.appendEntry(emptyEnt) {
-		// This won't happen because we just called reset() above.
+		// This won't happen: entries with empty payloads are never refused.
 		r.logger.Panic("empty entry was dropped")
 	}
 	// The payloadSize of an empty entry is 0 (see TestPayloadSizeOfEmptyEntry),
 	// so the preceding log append does not count against the uncommitted log
-	// quota of the new leader. In other words, after the call to appendEntry,
-	// r.uncommittedSize is still 0.
+	// quota of the new leader.
 	r.logger.Infof("%x became leader at term %d", r.id, r.Term)
+}
+
+// unappliedPayloadSize returns the payload size of the log entries after the
+// applied index, to initialize the uncommitted log quota of a new leader. The
+// quota is released when entries are applied, so the whole unapplied tail is
+// counted. The scan stops once the size exceeds maxUncommittedSize, because a
+// larger value refuses proposals all the same, and it is skipped when there is
+// no limit. On error it returns what it has counted so far: uncommittedSize may
+// underestimate the tail, but must never overestimate it.
+func (r *raft) unappliedPayloadSize() entryPayloadSize {
+	if r.maxUncommittedSize == noLimit {
+		return 0
+	}
+	var size entryPayloadSize
+	lo, hi := r.raftLog.applied+1, r.raftLog.lastIndex()+1
+	if lo >= hi {
+		return 0
+	}
+	// Paginate the scan like hasUnappliedConfChanges does, to avoid a
+	// potentially unlimited memory spike.
+	pageSize := r.raftLog.maxApplyingEntsSize
+	if err := r.raftLog.scan(lo, hi, pageSize, func(ents []*pb.Entry) error {
+		size += payloadsSize(ents)
+		if size > r.maxUncommittedSize {
+			return errBreak
+		}
+		return nil
+	}); err != nil && err != errBreak {
+		r.logger.Warningf("%x error scanning unapplied entries [%d, %d): %v", r.id, lo, hi, err)
+	}
+	return size
 }
 
 func (r *raft) hup(t CampaignType) {
