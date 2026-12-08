@@ -15,6 +15,7 @@
 package raft
 
 import (
+	"encoding/binary"
 	"fmt"
 	"math"
 	"math/rand"
@@ -2277,7 +2278,10 @@ func TestReadOnlyMalformedHeartbeatRespContext(t *testing.T) {
 	ctx := msgs[0].GetContext()
 	require.Len(t, ctx, 8)
 
-	for _, bad := range [][]byte{{1}, ctx[:7], append(slices.Clone(ctx), 0)} {
+	// A well-formed context that points past the end of the queued reads.
+	pastEnd := binary.LittleEndian.AppendUint64(nil, binary.LittleEndian.Uint64(ctx)+4)
+
+	for _, bad := range [][]byte{{1}, ctx[:7], append(slices.Clone(ctx), 0), pastEnd} {
 		require.NotPanics(t, func() {
 			require.NoError(t, r.Step(&pb.Message{From: new(uint64(2)), Type: pb.MsgHeartbeatResp.Enum(), Context: bad}))
 		})
