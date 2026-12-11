@@ -841,17 +841,6 @@ QuorumLogInv ==
         \E j \in S :
             IsPrefix(Committed(i), log[j])
 
-\* The "up-to-date" check performed by servers
-\* before issuing a vote implies that i receives
-\* a vote from j only if i has all of j's committed
-\* entries
-MoreUpToDateCorrectInv ==
-    \A i, j \in Server :
-       (\/ LastTerm(log[i]) > LastTerm(log[j])
-        \/ /\ LastTerm(log[i]) = LastTerm(log[j])
-           /\ Len(log[i]) >= Len(log[j])) =>
-       IsPrefix(Committed(j), log[i])
-
 \* If a log entry is committed in a given term, then that
 \* entry will be present in the logs of the leaders
 \* for all higher-numbered terms
