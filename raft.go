@@ -1785,11 +1785,12 @@ func (r *raft) handleAppendEntries(m *pb.Message) {
 	// message, and validate it before taking any action (e.g. bumping term).
 	a := logSliceFromMsgApp(m)
 	// The entries must directly follow a.prev. Otherwise maybeAppend could
-	// commit indices that the message did not carry.
+	// commit indices that the message did not carry. The check is written as a
+	// subtraction so that a huge a.prev.index cannot overflow and wrap around.
 	for i, e := range a.entries {
-		if want := a.prev.index + 1 + uint64(i); e.GetIndex() != want {
-			r.logger.Warningf("%x ignored MsgApp from %x with non-contiguous entries: entry %d has index %d, want %d",
-				r.id, m.GetFrom(), i, e.GetIndex(), want)
+		if idx := e.GetIndex(); idx <= a.prev.index || idx-a.prev.index != uint64(i)+1 {
+			r.logger.Warningf("%x ignored MsgApp from %x with non-contiguous entries: entry %d has index %d after prev index %d",
+				r.id, m.GetFrom(), i, idx, a.prev.index)
 			return
 		}
 	}

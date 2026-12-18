@@ -1189,6 +1189,7 @@ func TestHandleMsgAppNonContiguousEntries(t *testing.T) {
 		{"repeated", []*pb.Entry{local[4], local[4], local[4], local[4], local[4]}},
 		{"gap", []*pb.Entry{local[5], local[7], local[8], local[9], local[9]}},
 		{"backwards", []*pb.Entry{local[4]}},
+		{"zero", []*pb.Entry{{Index: new(uint64(0)), Term: new(uint64(2))}}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			storage := newTestMemoryStorage(withPeers(1, 2))
