@@ -682,6 +682,96 @@ func TestRawNodeRestart(t *testing.T) {
 	assert.False(t, rawNode.HasReady())
 }
 
+// TestRawNodeRestartAppliedAboveCommit checks that a node can restart after a
+// crash that lost a commit index which was not required to be synced, even if the
+// application has already durably applied the entries it covered.
+func TestRawNodeRestartAppliedAboveCommit(t *testing.T) {
+	for _, async := range []bool{false, true} {
+		t.Run(fmt.Sprintf("async=%t", async), func(t *testing.T) {
+			// Storage only receives the writes that must be durable.
+			s := newTestMemoryStorage(withPeers(1))
+			cfg := newTestConfig(1, 10, 1, s)
+			cfg.AsyncStorageWrites = async
+			rn, err := NewRawNode(cfg)
+			require.NoError(t, err)
+
+			var applied uint64
+			persist := func(hs *pb.HardState, entries []*pb.Entry) {
+				if !IsEmptyHardState(hs) {
+					require.NoError(t, s.SetHardState(hs))
+				}
+				require.NoError(t, s.Append(entries))
+			}
+			apply := func(entries []*pb.Entry) {
+				if len(entries) > 0 {
+					applied = entries[len(entries)-1].GetIndex()
+				}
+			}
+			run := func() {
+				for rn.HasReady() {
+					rd := rn.Ready()
+					if !async {
+						if rd.MustSync {
+							persist(rd.HardState, rd.Entries)
+						}
+						apply(rd.CommittedEntries)
+						rn.Advance(rd)
+						continue
+					}
+					for _, m := range rd.Messages {
+						switch m.GetType() {
+						case pb.MsgStorageAppend:
+							if len(m.Responses) > 0 {
+								persist(&pb.HardState{Term: m.Term, Vote: m.Vote, Commit: m.Commit}, m.Entries)
+							}
+						case pb.MsgStorageApply:
+							apply(m.Entries)
+						}
+						for _, resp := range m.Responses {
+							require.NoError(t, rn.Step(resp))
+						}
+					}
+				}
+			}
+
+			require.NoError(t, rn.Campaign())
+			run()
+			require.NoError(t, rn.Propose([]byte("foo")))
+			run()
+			require.Equal(t, uint64(2), applied)
+			hs, _, err := s.InitialState()
+			require.NoError(t, err)
+			require.Less(t, hs.GetCommit(), applied)
+
+			// Crash and restart. No applied entry is returned again.
+			cfg.Applied = applied
+			rn, err = NewRawNode(cfg)
+			require.NoError(t, err)
+			require.Equal(t, applied, rn.Status().Applied)
+			require.Equal(t, applied, rn.Status().HardState.GetCommit())
+			require.False(t, rn.HasReady())
+
+			// The node can still make progress.
+			require.NoError(t, rn.Campaign())
+			run()
+			require.NoError(t, rn.Propose([]byte("bar")))
+			run()
+			require.Equal(t, uint64(4), applied)
+		})
+	}
+}
+
+// TestRawNodeRestartAppliedAboveLastIndex checks that an applied index which the
+// log does not cover is still rejected.
+func TestRawNodeRestartAppliedAboveLastIndex(t *testing.T) {
+	s := newTestMemoryStorage(withPeers(1))
+	require.NoError(t, s.SetHardState(&pb.HardState{Term: new(uint64(1)), Commit: new(uint64(1))}))
+	require.NoError(t, s.Append([]*pb.Entry{{Term: new(uint64(1)), Index: new(uint64(1))}}))
+	cfg := newTestConfig(1, 10, 1, s)
+	cfg.Applied = 2
+	require.Panics(t, func() { _, _ = NewRawNode(cfg) })
+}
+
 func TestRawNodeRestartFromSnapshot(t *testing.T) {
 	snap := &pb.Snapshot{
 		Metadata: &pb.SnapshotMetadata{

@@ -148,6 +148,8 @@ type Config struct {
 	// raft. raft will not return entries to the application smaller or equal to
 	// Applied. If Applied is unset when restarting, raft might return previous
 	// applied entries. This is a very application dependent configuration.
+	// Applied may be above the commit index in Storage, which can lag behind
+	// after a crash, but not above the last index of the log in Storage.
 	Applied uint64
 
 	// AsyncStorageWrites configures the raft node to write to its local storage
@@ -482,6 +484,10 @@ func newRaft(c *Config) *raft {
 		r.loadState(hs)
 	}
 	if c.Applied > 0 {
+		// The commit index is not always synced, so a crash can lose a value that
+		// the application already acted on. Applied entries are committed, so it is
+		// safe to advance the commit index to cover them.
+		raftlog.commitTo(c.Applied)
 		raftlog.appliedTo(c.Applied, 0 /* size */)
 	}
 	r.becomeFollower(r.Term, None)
