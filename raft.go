@@ -314,10 +314,17 @@ func (c *Config) validate() error {
 		c.MaxUncommittedEntriesSize = noLimit
 	}
 
-	// default MaxCommittedSizePerReady to MaxSizePerMsg because they were
+	// Default MaxCommittedSizePerReady to MaxSizePerMsg because they were
 	// previously the same parameter.
 	if c.MaxCommittedSizePerReady == 0 {
 		c.MaxCommittedSizePerReady = c.MaxSizePerMsg
+		if c.MaxCommittedSizePerReady == 0 {
+			// MaxSizePerMsg == 0 means one entry per message, and previously
+			// one entry per Ready. A zero apply limit would pause applying or
+			// panic, and limitSize always admits one entry for any positive
+			// limit, so use the smallest positive byte budget.
+			c.MaxCommittedSizePerReady = 1
+		}
 	}
 
 	if c.MaxInflightMsgs <= 0 {

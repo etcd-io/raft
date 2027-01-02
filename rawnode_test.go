@@ -1066,3 +1066,47 @@ func benchmarkRawNodeImpl(b *testing.B, peers ...uint64) {
 	b.ReportMetric(float64(numReady)/float64(b.N), "ready/op")
 	b.Logf("storage access stats: %+v", s.callStats)
 }
+
+// TestMaxSizePerMsgZero verifies that MaxSizePerMsg: 0, which means at most one
+// entry per append message, still applies committed entries. The default
+// MaxCommittedSizePerReady must not become a zero apply limit.
+func TestMaxSizePerMsgZero(t *testing.T) {
+	for _, applied := range []uint64{0, 1} {
+		t.Run(fmt.Sprintf("Applied=%d", applied), func(t *testing.T) {
+			require.NotPanics(t, func() {
+				s := NewMemoryStorage()
+				index, term := uint64(1), uint64(1)
+				require.NoError(t, s.ApplySnapshot(&pb.Snapshot{Metadata: &pb.SnapshotMetadata{
+					Index:     &index,
+					Term:      &term,
+					ConfState: &pb.ConfState{Voters: []uint64{1}},
+				}}))
+				require.NoError(t, s.SetHardState(&pb.HardState{Term: &term, Commit: &index}))
+
+				rn, err := NewRawNode(&Config{
+					ID:              1,
+					ElectionTick:    10,
+					HeartbeatTick:   1,
+					Storage:         s,
+					MaxInflightMsgs: 256,
+					MaxSizePerMsg:   0,
+					Applied:         applied,
+					Logger:          discardLogger,
+				})
+				require.NoError(t, err)
+				require.NoError(t, rn.Campaign())
+				for range 100 {
+					if !rn.HasReady() {
+						break
+					}
+					rd := rn.Ready()
+					require.NoError(t, s.Append(rd.Entries))
+					rn.Advance(rd)
+				}
+				st := rn.BasicStatus()
+				require.Equal(t, uint64(2), st.GetCommit())
+				require.Equal(t, st.GetCommit(), st.Applied)
+			})
+		})
+	}
+}
