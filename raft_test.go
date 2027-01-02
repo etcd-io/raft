@@ -331,6 +331,45 @@ func TestUncommittedEntryLimit(t *testing.T) {
 	require.Zero(t, r.uncommittedSize)
 }
 
+// TestUncommittedEntryLimitAcrossTermChange checks that a new leader accounts
+// for the uncommitted log tail it inherits from previous terms, so that the
+// uncommitted log cannot grow without bound when leadership flaps before the
+// tail is committed. See https://github.com/etcd-io/raft/issues/11.
+func TestUncommittedEntryLimitAcrossTermChange(t *testing.T) {
+	const maxEntries = 16
+	testEntry := &pb.Entry{Data: []byte("testdata")}
+	maxEntrySize := maxEntries * payloadSize(testEntry)
+
+	cfg := newTestConfig(1, 5, 1, newTestMemoryStorage(withPeers(1, 2, 3)))
+	cfg.MaxUncommittedEntriesSize = uint64(maxEntrySize)
+	cfg.MaxInflightMsgs = 2 * maxEntries // avoid interference
+	r := newRaft(cfg)
+	r.becomeCandidate()
+	r.becomeLeader()
+
+	// Fill the uncommitted quota. The followers never acknowledge, so none of
+	// these entries commit.
+	propMsg := &pb.Message{From: new(uint64(1)), To: new(uint64(1)), Type: pb.MsgProp.Enum(), Entries: []*pb.Entry{testEntry}}
+	for i := 0; i < maxEntries; i++ {
+		require.NoError(t, r.Step(propMsg), "#%d", i)
+	}
+	require.Equal(t, ErrProposalDropped, r.Step(propMsg))
+
+	// Lose and regain leadership in a later term, keeping the uncommitted tail.
+	r.becomeFollower(r.Term+1, None)
+	r.becomeCandidate()
+	r.becomeLeader()
+	require.Equal(t, maxEntrySize, r.uncommittedSize)
+
+	// The inherited tail still counts against the quota.
+	require.Equal(t, ErrProposalDropped, r.Step(propMsg))
+
+	// Applying the inherited entries releases their quota exactly.
+	r.reduceUncommittedSize(maxEntrySize)
+	require.Zero(t, r.uncommittedSize)
+	require.NoError(t, r.Step(propMsg))
+}
+
 func TestLeaderElection(t *testing.T) {
 	testLeaderElection(t, false)
 }
