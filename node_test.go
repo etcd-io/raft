@@ -517,7 +517,6 @@ func TestNodeStart(t *testing.T) {
 		MaxSizePerMsg:   noLimit,
 		MaxInflightMsgs: 256,
 	}
-	StartNode(c, []Peer{{ID: 1}})
 	ctx, cancel, n := newNodeTestHarness(t.Context(), t, c, Peer{ID: 1})
 	defer cancel()
 
