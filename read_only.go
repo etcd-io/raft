@@ -62,10 +62,18 @@ func (ro *readOnly) addRequest(commitIndex uint64, req *pb.Message) {
 }
 
 // recvAck notifies the `readOnly` of an acknowledgment of a heartbeat response.
+// A context that is not exactly 8 bytes long, or that encodes a position past
+// the end of the queued reads, is not one produced by heartbeatCtx and is
+// ignored.
 func (ro *readOnly) recvAck(from uint64, ctx []byte) {
-	if len(ctx) != 0 {
-		ro.acks[from] = max(ro.acks[from], binary.LittleEndian.Uint64(ctx))
+	if len(ctx) != 8 {
+		return
 	}
+	pos := binary.LittleEndian.Uint64(ctx)
+	if pos > ro.confirmedReads+uint64(len(ro.unconfirmedReads)) {
+		return
+	}
+	ro.acks[from] = max(ro.acks[from], pos)
 }
 
 // AckedIndex allows for using `CommittedIndex` in `maybeAdvance`.
